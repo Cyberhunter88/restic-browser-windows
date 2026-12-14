@@ -348,9 +348,9 @@ impl DevOptions {
 }
 
 fn save_png(image: &egui::ColorImage, path: &str) {
-    let [width, height] = image.size;
+    let [width, height] = image.resolution();
     let mut bytes = Vec::with_capacity(width * height * 4);
-    for pixel in &image.pixels {
+    for pixel in image.pixels() {
         bytes.extend_from_slice(&pixel.to_array());
     }
     let file = std::fs::File::create(path).expect("Screenshot-Datei");
