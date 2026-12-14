@@ -108,7 +108,7 @@ Grenzwerte und Testzuordnung der Migration stehen in `docs/rust-migration.md`, d
 
 ## Technische Leitlinien
 
-- Zielplattform: Rust (Edition 2024, stabile Toolchain), egui/eframe 0.37 mit glow, `win-x64` und `linux-x64`.
+- Zielplattform: Rust (Edition 2024, stabile Toolchain), egui/eframe 0.38 mit glow, `win-x64` und `linux-x64`.
 - Keine Funktionen implementieren, die Repository-Daten initialisieren, löschen,
   bereinigen/prunen, reparieren oder anderweitig verändern. Dazu gehören insbesondere
   `init`, `forget`, `prune` und Reparaturprüfungen.

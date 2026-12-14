@@ -34,6 +34,8 @@ Diese Datei ersetzt seit 4.2.0 `STATUS.md` und `PROJECT-STATE.md` (deren Inhalt 
 - Interne Optimierungen ohne Verhaltensänderung: mitgeführter Auswahlzähler der Dateitabelle, geteilte statt
   je Bild kopierte Ergebnisse im Versions- und Analysedialog, weniger Kopien der Snapshot-Liste, einmal je
   Lauf vorbereitete Filterkriterien.
+- Oberfläche auf egui, eframe und egui_extras 0.38 aktualisiert (gemeinsam, da alle dieselbe egui-Version
+  brauchen).
 - `settings.json` kennt die optionalen Felder `DarkTheme` und `ShowPermissions`; ohne sie bleibt die Datei
   unverändert zum Format 3.x.
 
