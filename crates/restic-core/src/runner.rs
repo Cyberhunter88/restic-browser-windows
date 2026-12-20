@@ -10,6 +10,7 @@
 //!   bei Exitcode ≠ 0 wird er gemeldet, bei Exitcode 0 ist die Ausgabe ein Fehler.
 
 use std::collections::HashMap;
+use std::fmt;
 use std::future::Future;
 use std::path::PathBuf;
 use std::process::Stdio;
@@ -18,7 +19,9 @@ use serde::de::DeserializeOwned;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, BufReader};
 use tokio::process::{Child, ChildStderr, ChildStdout, Command};
 use tokio_util::sync::CancellationToken;
+use zeroize::Zeroize;
 
+use crate::env_validator::MANAGED_VARIABLES;
 use crate::error::ResticError;
 use crate::json_stream::{JsonScanner, ScanMode};
 use crate::models::BackupNode;
@@ -26,8 +29,9 @@ use crate::models::BackupNode;
 const MAX_STANDARD_ERROR_BYTES: usize = 64 * 1024;
 const READ_BUFFER_BYTES: usize = 64 * 1024;
 
-/// Auszuführender Prozess. `environment` wird zusätzlich zur geerbten Umgebung gesetzt.
-#[derive(Debug, Clone, Default)]
+/// Auszuführender Prozess. `environment` wird zusätzlich zur geerbten Umgebung gesetzt und enthält
+/// Geheimnisse: `Debug` zeigt nur die Namen der Variablen, beim Freigeben werden die Werte überschrieben.
+#[derive(Clone, Default)]
 pub struct ResticCommand {
     pub executable: String,
     pub arguments: Vec<String>,
@@ -40,7 +44,8 @@ impl ResticCommand {
         Self {
             executable: executable.into(),
             arguments,
-            ..Self::default()
+            environment: HashMap::new(),
+            working_directory: None,
         }
     }
 
@@ -52,6 +57,27 @@ impl ResticCommand {
     pub fn with_working_directory(mut self, directory: impl Into<PathBuf>) -> Self {
         self.working_directory = Some(directory.into());
         self
+    }
+}
+
+impl fmt::Debug for ResticCommand {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut names: Vec<&str> = self.environment.keys().map(String::as_str).collect();
+        names.sort_unstable();
+        f.debug_struct("ResticCommand")
+            .field("executable", &self.executable)
+            .field("arguments", &self.arguments)
+            .field("environment_names", &names)
+            .field("working_directory", &self.working_directory)
+            .finish()
+    }
+}
+
+impl Drop for ResticCommand {
+    fn drop(&mut self) {
+        for value in self.environment.values_mut() {
+            value.zeroize();
+        }
     }
 }
 
@@ -435,23 +461,7 @@ where
 }
 
 fn spawn(command: &ResticCommand) -> Result<Child, ResticError> {
-    let mut process = Command::new(&command.executable);
-    process
-        .args(&command.arguments)
-        .envs(&command.environment)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .kill_on_drop(true);
-    if let Some(directory) = command
-        .working_directory
-        .as_ref()
-        .filter(|d| !d.as_os_str().is_empty())
-    {
-        process.current_dir(directory);
-    }
-    #[cfg(windows)]
-    process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    let mut process = build_process(command);
     // Unter Linux meldet exec kurz „Text file busy“, wenn ein paralleler fork noch den
     // Schreib-Deskriptor einer gerade geschriebenen Datei hält; wenige kurze Wiederholungen genügen.
     let mut attempts = 0;
@@ -469,6 +479,34 @@ fn spawn(command: &ResticCommand) -> Result<Child, ResticError> {
             }
         }
     }
+}
+
+/// Baut den Prozess ohne Shell. Von der Anwendung verwaltete Variablen (Passwort und Repository)
+/// werden aus der geerbten Umgebung entfernt: Ein in der Shell gesetztes `RESTIC_PASSWORD_COMMAND`
+/// hätte bei Restic Vorrang vor dem eingegebenen Passwort und würde einen fremden Befehl starten,
+/// `RESTIC_REPOSITORY_FILE` schlösse sich mit `--repo` aus. Gesetzt wird nur, was `environment` enthält.
+fn build_process(command: &ResticCommand) -> Command {
+    let mut process = Command::new(&command.executable);
+    for name in MANAGED_VARIABLES {
+        process.env_remove(name);
+    }
+    process
+        .args(&command.arguments)
+        .envs(&command.environment)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .kill_on_drop(true);
+    if let Some(directory) = command
+        .working_directory
+        .as_ref()
+        .filter(|d| !d.as_os_str().is_empty())
+    {
+        process.current_dir(directory);
+    }
+    #[cfg(windows)]
+    process.creation_flags(0x0800_0000); // CREATE_NO_WINDOW
+    process
 }
 
 /// Beendet den Prozess und wartet darauf. Fehler sind hier bewusst unerheblich.
@@ -492,4 +530,30 @@ async fn read_standard_error(mut stderr: ChildStderr) -> String {
         }
     }
     String::from_utf8_lossy(&kept).into_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::ffi::OsStr;
+
+    #[test]
+    fn managed_variables_are_removed_from_the_inherited_environment_and_only_set_explicitly() {
+        let command =
+            ResticCommand::new("restic", vec!["snapshots".into()]).with_environment(HashMap::from([
+                ("RESTIC_PASSWORD".to_string(), "pw".to_string()),
+                ("AWS_ACCESS_KEY_ID".to_string(), "id".to_string()),
+            ]));
+        let process = build_process(&command);
+        let envs: HashMap<&OsStr, Option<&OsStr>> = process.as_std().get_envs().collect();
+        for name in MANAGED_VARIABLES.iter().filter(|n| **n != "RESTIC_PASSWORD") {
+            assert_eq!(
+                envs.get(OsStr::new(name)),
+                Some(&None),
+                "{name} muss entfernt sein"
+            );
+        }
+        assert_eq!(envs[OsStr::new("RESTIC_PASSWORD")], Some(OsStr::new("pw")));
+        assert_eq!(envs[OsStr::new("AWS_ACCESS_KEY_ID")], Some(OsStr::new("id")));
+    }
 }

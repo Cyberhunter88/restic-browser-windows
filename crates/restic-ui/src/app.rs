@@ -58,6 +58,8 @@ pub struct ResticBrowserApp {
     table: TableModel,
     nodes_revision: Arc<AtomicU64>,
     seen_revision: u64,
+    /// Generation der Knotenliste, zu der die Tabelle zuletzt vollständig aufgebaut wurde.
+    seen_generation: u64,
     last_rebuild: Instant,
     summary: (u64, String),
     scroll_to: Option<usize>,
@@ -104,6 +106,7 @@ impl ResticBrowserApp {
             table: TableModel::default(),
             nodes_revision,
             seen_revision: u64::MAX,
+            seen_generation: u64::MAX,
             last_rebuild: Instant::now(),
             summary: (u64::MAX, String::new()),
             scroll_to: None,
@@ -224,7 +227,14 @@ impl ResticBrowserApp {
         {
             return;
         }
-        self.shared.session.view(|v| self.table.rebuild(v.nodes()));
+        self.shared.session.view(|v| {
+            sync_table(
+                &mut self.table,
+                &mut self.seen_generation,
+                v.nodes(),
+                v.nodes_generation(),
+            );
+        });
         self.seen_revision = revision;
         self.last_rebuild = Instant::now();
     }
@@ -939,8 +949,13 @@ impl ResticBrowserApp {
         let scroll_to = self.scroll_to.take();
         let output = self.shared.session.view(|v| {
             // Länge und Knotenliste müssen übereinstimmen, sonst zeigt die Tabelle Reste des alten Ordners.
-            if v.nodes().len() != self.table.len() {
-                self.table.rebuild(v.nodes());
+            if v.nodes().len() != self.table.len() || v.nodes_generation() != self.seen_generation {
+                sync_table(
+                    &mut self.table,
+                    &mut self.seen_generation,
+                    v.nodes(),
+                    v.nodes_generation(),
+                );
                 self.seen_revision = self.nodes_revision.load(Ordering::SeqCst);
             }
             file_table::show(ui, &self.table, v.nodes(), &palette, scroll_to, menu_state)
@@ -1140,6 +1155,17 @@ impl eframe::App for ResticBrowserApp {
         if small.busy {
             ctx.request_repaint_after(Duration::from_millis(50)); // Ladezustand: Animation und Zwischenstände
         }
+    }
+}
+
+/// Gleicht die Tabelle mit der Knotenliste ab: Wurde seit dem letzten Aufbau nur angehängt, werden
+/// die neuen Knoten einsortiert (Auswahl bleibt), sonst wird die Tabelle neu aufgebaut.
+fn sync_table(table: &mut TableModel, seen_generation: &mut u64, nodes: &[BackupNode], generation: u64) {
+    if generation == *seen_generation && nodes.len() >= table.len() {
+        table.append(nodes);
+    } else {
+        table.rebuild(nodes);
+        *seen_generation = generation;
     }
 }
 

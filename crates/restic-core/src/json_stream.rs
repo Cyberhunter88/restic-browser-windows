@@ -1,6 +1,7 @@
 //! Inkrementelles Zerlegen von Restic-JSON-Ausgaben.
 //!
-//! Der Scanner arbeitet byteweise und hält nur den jeweils aktuellen Eintrag im Speicher.
+//! Der Scanner wertet Strukturzeichen einzeln aus, übernimmt Zeichenketten am Stück und hält nur den
+//! jeweils aktuellen Eintrag im Speicher.
 //! Er prüft ausschließlich die Struktur; den Inhalt eines Eintrags deserialisiert der Aufrufer
 //! mit `serde_json`. Weil nur ASCII-Strukturzeichen ausgewertet werden, spielen Chunk-Grenzen
 //! mitten in UTF-8-Zeichen keine Rolle.
@@ -61,11 +62,28 @@ impl JsonScanner {
 
     /// Verarbeitet einen Chunk und hängt alle vollständig gelesenen Einträge an `out`.
     pub fn push(&mut self, bytes: &[u8], out: &mut Vec<Vec<u8>>) -> Result<(), InvalidJson> {
-        for &byte in bytes {
+        let mut index = 0;
+        while index < bytes.len() {
             if self.in_string {
-                self.string_byte(byte);
+                // Gewöhnliche Zeichen bis zum nächsten Anführungszeichen oder Escape am Stück übernehmen.
+                if !self.escaped {
+                    let rest = &bytes[index..];
+                    let plain = rest
+                        .iter()
+                        .position(|&b| b == b'"' || b == b'\\')
+                        .unwrap_or(rest.len());
+                    if plain > 0 {
+                        self.plain_string_bytes(&rest[..plain]);
+                        index += plain;
+                        continue;
+                    }
+                }
+                self.string_byte(bytes[index]);
+                index += 1;
                 continue;
             }
+            let byte = bytes[index];
+            index += 1;
             match byte {
                 b' ' | b'\t' | b'\r' | b'\n' => self.capture_byte(byte),
                 b'"' => {
@@ -100,6 +118,16 @@ impl JsonScanner {
     fn capture_byte(&mut self, byte: u8) {
         if self.capturing {
             self.capture.push(byte);
+        }
+    }
+
+    /// Zeichen innerhalb einer Zeichenkette ohne Anführungszeichen und Escape.
+    fn plain_string_bytes(&mut self, bytes: &[u8]) {
+        if self.capturing {
+            self.capture.extend_from_slice(bytes);
+        }
+        if self.track_string {
+            self.string_buf.extend_from_slice(bytes);
         }
     }
 
@@ -214,6 +242,21 @@ mod tests {
             assert_eq!(items[0], br#"{"a":"x}]\"y"}"#);
             assert_eq!(items[1], br#"{"b":[1,2,{"c":3}]}"#);
             assert_eq!(items[2], b"[4]");
+        }
+    }
+
+    #[test]
+    fn escapes_and_keys_survive_bulk_string_copies_at_every_chunk_size() {
+        // Ein Schlüssel „match\"es“ ist nicht „matches“; Escapes am Chunk-Ende dürfen nichts verschieben.
+        let input =
+            br#"[{"match\"es":[{"name":"falsch"}],"matches":[{"name":"a\\\"b\u00e4c","path":"\\\\x"}]}]"#;
+        for chunk in 1..=input.len() {
+            let (items, complete) = scan(ScanMode::FindMatches, input, chunk);
+            assert!(complete, "chunk {chunk}");
+            assert_eq!(items.len(), 1, "chunk {chunk}");
+            assert_eq!(items[0], br#"{"name":"a\\\"b\u00e4c","path":"\\\\x"}"#);
+            let node: BackupNode = serde_json::from_slice(&items[0]).unwrap();
+            assert_eq!(node.name, "a\\\"bäc");
         }
     }
 

@@ -3,7 +3,9 @@ use std::collections::HashMap;
 use crate::error::ResticError;
 use crate::models::EnvironmentEntry;
 
-const RESERVED: [&str; 5] = [
+/// Von der Anwendung verwaltete Variablen: nicht frei eintragbar und beim Start von Restic aus der
+/// geerbten Umgebung entfernt.
+pub(crate) const MANAGED_VARIABLES: [&str; 5] = [
     "RESTIC_PASSWORD",
     "RESTIC_PASSWORD_FILE",
     "RESTIC_PASSWORD_COMMAND",
@@ -32,7 +34,7 @@ pub fn normalize(entries: &[EnvironmentEntry]) -> Result<HashMap<String, String>
                 "Der Variablenname '{name}' ist ungültig."
             )));
         }
-        if RESERVED
+        if MANAGED_VARIABLES
             .iter()
             .any(|reserved| reserved.eq_ignore_ascii_case(name))
         {

@@ -4,6 +4,31 @@ Alle nennenswerten Änderungen an Restic Browser. Die Versionen folgen
 [Semantic Versioning](https://semver.org/lang/de/); die Produktversion steht in `Cargo.toml`.
 Diese Datei ersetzt seit 4.2.0 `STATUS.md` und `PROJECT-STATE.md` (deren Inhalt liegt in der Git-Historie).
 
+## 4.2.1 – unveröffentlicht
+
+### Behoben
+
+- Suchmuster, die mit `-` beginnen (z. B. `-h.txt`), wurden von Restic als Option gelesen und scheiterten mit
+  „unknown shorthand flag“. Alle `find`-Aufrufe trennen das Muster jetzt mit `--` ab; so kann ein Suchtext auch
+  keine Restic-Option wie `--password-command` mehr einschleusen.
+- In der Umgebung der Anwendung gesetzte `RESTIC_PASSWORD_COMMAND`, `RESTIC_PASSWORD_FILE`, `RESTIC_REPOSITORY`
+  oder `RESTIC_REPOSITORY_FILE` werden beim Start von Restic entfernt. Bisher hatte etwa ein geerbtes
+  `RESTIC_PASSWORD_COMMAND` Vorrang vor dem eingegebenen Passwort, und `RESTIC_REPOSITORY_FILE` ließ jeden
+  Aufruf scheitern.
+- Die Auswahlzusammenfassung („N Element(e) ausgewählt“) verwendet den Tausenderpunkt.
+
+### Geändert
+
+- Die Debug-Ausgabe eines Restic-Befehls zeigt nur noch die Namen der Umgebungsvariablen, nie deren Werte;
+  die Kopie der Werte wird beim Freigeben überschrieben.
+- Beim Laden großer Ordner werden neue Einträge in die Tabelle einsortiert, statt sie bei jedem Zwischenstand
+  vollständig neu zu sortieren; eine während des Ladens getroffene Auswahl bleibt dabei erhalten. Gleich
+  sortierte Einträge stehen jetzt immer in der von Restic gelieferten Reihenfolge.
+- Interne Optimierungen ohne Verhaltensänderung: Verzeichnislisten werden ohne neue Zeichenketten je Vergleich
+  sortiert, der JSON-Scanner übernimmt Zeichenketten am Stück, der Snapshot-Filter prüft Datum, Host und Tag vor
+  der Textsuche.
+- `pin-project-lite` von der zurückgezogenen Version 0.2.17 auf 0.2.19 aktualisiert.
+
 ## 4.2.0 – unveröffentlicht
 
 ### Neu

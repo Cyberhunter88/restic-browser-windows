@@ -3,11 +3,26 @@
 
 use crate::models::{CheckMode, OverwritePolicy, RestoreRequest};
 
+/// `--no-lock` steht nach den Optionen des Befehls, aber vor einem Optionsende `--`, damit Restic es
+/// nicht als Suchmuster oder Pfad liest.
 pub fn with_repository(repository: &str, command: &[&str]) -> Vec<String> {
     let mut args = vec!["--repo".to_string(), repository.to_string()];
     args.extend(command.iter().map(std::string::ToString::to_string));
-    args.push("--no-lock".to_string());
+    let end_of_options = command
+        .iter()
+        .position(|a| *a == "--")
+        .map_or(args.len(), |i| i + 2);
+    args.insert(end_of_options, "--no-lock".to_string());
     args
+}
+
+/// `restic find`: Das Suchmuster folgt auf `--`, damit ein Muster wie `-h` oder `--password-command=…`
+/// nie als Option verstanden wird.
+pub fn find(repository: &str, snapshot_id: Option<&str>, pattern: &str) -> Vec<String> {
+    match snapshot_id {
+        Some(id) => with_repository(repository, &["find", "--json", "--snapshot", id, "--", pattern]),
+        None => with_repository(repository, &["find", "--json", "--", pattern]),
+    }
 }
 
 pub fn restore(repository: &str, request: &RestoreRequest) -> Vec<String> {
@@ -140,7 +155,8 @@ mod tests {
         let req = request(&["/file"]);
         let commands = [
             with_repository(repo, &["snapshots", "--json"]),
-            with_repository(repo, &["find", "--json", "file"]),
+            find(repo, None, "file"),
+            find(repo, Some("snapshot"), "--password-command=x"),
             ls_json(repo, "snapshot"),
             dump(repo, "snapshot", "/file"),
             stats(repo),
@@ -183,5 +199,24 @@ mod tests {
         assert!(!check("r", CheckMode::Quick).contains(&"--read-data".to_string()));
         assert!(check("r", CheckMode::Full).contains(&"--read-data".to_string()));
         assert!(ls_json("r", "snap1").contains(&"snap1".to_string()));
+    }
+
+    #[test]
+    fn find_patterns_are_never_read_as_options() {
+        for args in [
+            find("repo", None, "-h"),
+            find("repo", Some("abc"), "--repo=/anders"),
+        ] {
+            let end = position(&args, "--");
+            assert_eq!(end, args.len() - 2, "{args:?}");
+            assert!(position(&args, "--no-lock") < end);
+            assert_eq!(args[2], "find");
+        }
+        assert_eq!(
+            find("repo", Some("abc"), "x")[position(&find("repo", Some("abc"), "x"), "--snapshot") + 1],
+            "abc"
+        );
+        let plain = with_repository("repo", &["snapshots", "--json"]);
+        assert_eq!(plain.last().map(String::as_str), Some("--no-lock"));
     }
 }

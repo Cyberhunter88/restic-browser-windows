@@ -14,11 +14,16 @@ pub enum ListChange {
 #[derive(Debug, Clone)]
 pub struct BatchList<T> {
     items: Vec<T>,
+    /// Steigt bei jeder Änderung, die kein reines Anhängen ist (Ersetzen, Leeren, Entfernen).
+    generation: u64,
 }
 
 impl<T> Default for BatchList<T> {
     fn default() -> Self {
-        Self { items: Vec::new() }
+        Self {
+            items: Vec::new(),
+            generation: 0,
+        }
     }
 }
 
@@ -33,6 +38,12 @@ impl<T> BatchList<T> {
 
     pub fn is_empty(&self) -> bool {
         self.items.is_empty()
+    }
+
+    /// Bleibt gleich, solange nur angehängt wurde; die bisherigen Elemente stehen dann unverändert
+    /// am Anfang der Liste.
+    pub fn generation(&self) -> u64 {
+        self.generation
     }
 
     pub fn as_slice(&self) -> &[T] {
@@ -65,19 +76,23 @@ impl<T> BatchList<T> {
     pub fn replace_with(&mut self, items: impl IntoIterator<Item = T>) -> ListChange {
         self.items.clear();
         self.items.extend(items);
+        self.generation += 1;
         ListChange::Reset
     }
 
     pub fn clear(&mut self) -> Option<ListChange> {
         let had_items = !self.items.is_empty();
         self.items.clear();
+        self.generation += u64::from(had_items);
         had_items.then_some(ListChange::Reset)
     }
 
     pub fn remove_where(&mut self, mut predicate: impl FnMut(&T) -> bool) -> Option<ListChange> {
         let before = self.items.len();
         self.items.retain(|item| !predicate(item));
-        (self.items.len() != before).then_some(ListChange::Reset)
+        let changed = self.items.len() != before;
+        self.generation += u64::from(changed);
+        changed.then_some(ListChange::Reset)
     }
 }
 
@@ -112,5 +127,21 @@ mod tests {
         assert_eq!(list.as_slice(), [1, 3]);
         assert_eq!(list.remove_where(|n| *n > 100), None);
         assert_eq!(list.clear(), Some(ListChange::Reset));
+    }
+
+    #[test]
+    fn generation_changes_only_when_items_are_not_just_appended() {
+        let mut list = BatchList::new();
+        let start = list.generation();
+        list.add_range([1, 2]);
+        list.push(3);
+        assert_eq!(list.generation(), start);
+        assert_eq!(list.clear(), Some(ListChange::Reset));
+        assert_ne!(list.generation(), start);
+        let cleared = list.generation();
+        assert_eq!(list.clear(), None);
+        assert_eq!(list.generation(), cleared);
+        list.replace_with([4]);
+        assert_ne!(list.generation(), cleared);
     }
 }

@@ -2,6 +2,7 @@
 //! Alles) und Zusammenfassung. Rein und damit testbar; die Zeichnung steht in `file_table.rs`.
 
 use restic_core::models::{BackupNode, format_bytes};
+use restic_core::repository::format_count;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SortColumn {
@@ -97,35 +98,58 @@ impl TableModel {
         self.resort(nodes);
     }
 
+    /// Übernimmt nur neu angehängte Knoten (`nodes` beginnt mit der bisherigen Liste): Sie werden
+    /// sortiert eingefügt, Auswahl und Cursor bleiben erhalten. Das Ergebnis entspricht einem
+    /// vollständigen [`Self::rebuild`] mit anschließender Sortierung, kostet aber nur einen
+    /// linearen Durchlauf statt einer Neusortierung aller Zeilen.
+    pub fn append(&mut self, nodes: &[BackupNode]) {
+        let start = self.selected.len();
+        if nodes.len() <= start {
+            return;
+        }
+        let (column, ascending) = (self.sort, self.ascending);
+        let mut added: Vec<usize> = (start..nodes.len()).collect();
+        added.sort_by(|&a, &b| compare(nodes, column, ascending, a, b));
+        let cursor_node = self.order.get(self.cursor).copied();
+        let anchor_node = self.order.get(self.anchor).copied();
+        let existing = std::mem::take(&mut self.order);
+        let mut merged = Vec::with_capacity(existing.len() + added.len());
+        let (mut old, mut new) = (existing.into_iter().peekable(), added.into_iter().peekable());
+        while let (Some(&a), Some(&b)) = (old.peek(), new.peek()) {
+            if compare(nodes, column, ascending, b, a) == std::cmp::Ordering::Less {
+                merged.push(b);
+                new.next();
+            } else {
+                merged.push(a);
+                old.next();
+            }
+        }
+        merged.extend(old);
+        merged.extend(new);
+        self.order = merged;
+        self.selected.resize(nodes.len(), false);
+        let row_of = |node: Option<usize>, order: &[usize]| {
+            node.and_then(|n| order.iter().position(|&i| i == n)).unwrap_or(0)
+        };
+        self.cursor = row_of(cursor_node, &self.order);
+        self.anchor = row_of(anchor_node, &self.order);
+    }
+
     fn resort(&mut self, nodes: &[BackupNode]) {
         let (column, ascending) = (self.sort, self.ascending);
         // Ausgewählte Knoten bleiben beim Umsortieren ausgewählt (Auswahl hängt am Knoten, nicht an der Zeile).
-        let direction = |ordering: std::cmp::Ordering| if ascending { ordering } else { ordering.reverse() };
         match column {
+            // Kleingeschriebene Namen nur einmal je Knoten erzeugen; die Reihenfolge entspricht `compare`.
             SortColumn::Name => self.order.sort_by_cached_key(|&i| {
                 (
                     std::cmp::Reverse(nodes[i].is_directory()),
                     NameKey(nodes[i].display_name().to_lowercase(), ascending),
+                    i,
                 )
             }),
-            SortColumn::Kind => self.order.sort_by(|&a, &b| {
-                nodes[b]
-                    .is_directory()
-                    .cmp(&nodes[a].is_directory())
-                    .then_with(|| direction(nodes[a].type_text().cmp(nodes[b].type_text())))
-            }),
-            SortColumn::Size => self.order.sort_by(|&a, &b| {
-                nodes[b]
-                    .is_directory()
-                    .cmp(&nodes[a].is_directory())
-                    .then_with(|| direction(nodes[a].size.cmp(&nodes[b].size)))
-            }),
-            SortColumn::Modified => self.order.sort_by(|&a, &b| {
-                nodes[b]
-                    .is_directory()
-                    .cmp(&nodes[a].is_directory())
-                    .then_with(|| direction(nodes[a].modified.cmp(&nodes[b].modified)))
-            }),
+            _ => self
+                .order
+                .sort_by(|&a, &b| compare(nodes, column, ascending, a, b)),
         }
         self.anchor = 0;
         self.cursor = 0;
@@ -245,11 +269,42 @@ impl TableModel {
             .map(|n| n.size)
             .sum();
         format!(
-            "{} Element(e) ausgewählt ({folders} Ordner, {})",
-            selected.len(),
+            "{} Element(e) ausgewählt ({} Ordner, {})",
+            format_count(selected.len()),
+            format_count(folders),
             format_bytes(bytes)
         )
     }
+}
+
+/// Reihenfolge zweier Knoten: Ordner zuerst, danach die Spalte in der gewählten Richtung, bei
+/// Gleichstand der Index in der Knotenliste.
+fn compare(
+    nodes: &[BackupNode],
+    column: SortColumn,
+    ascending: bool,
+    a: usize,
+    b: usize,
+) -> std::cmp::Ordering {
+    let (left, right) = (&nodes[a], &nodes[b]);
+    let ordering = match column {
+        // Zeichenweise kleingeschrieben vergleichen: gleiche Reihenfolge wie bei `to_lowercase`,
+        // aber ohne neue Zeichenketten.
+        SortColumn::Name => left
+            .display_name()
+            .chars()
+            .flat_map(char::to_lowercase)
+            .cmp(right.display_name().chars().flat_map(char::to_lowercase)),
+        SortColumn::Kind => left.type_text().cmp(right.type_text()),
+        SortColumn::Size => left.size.cmp(&right.size),
+        SortColumn::Modified => left.modified.cmp(&right.modified),
+    };
+    right
+        .is_directory()
+        .cmp(&left.is_directory())
+        .then(if ascending { ordering } else { ordering.reverse() })
+        // Gleichstand: Reihenfolge der Knotenliste, damit Sortieren und Einsortieren übereinstimmen.
+        .then(a.cmp(&b))
 }
 
 /// Sortierschlüssel für Namen, der die Richtung berücksichtigt (cached-key-Sortierung kennt keine Umkehr).
@@ -450,5 +505,63 @@ mod tests {
         model.click(99_999, false, true);
         println!("METRIK Tabellenmodell 100k: {} ms", started.elapsed().as_millis());
         assert_eq!(model.len(), 100_000);
+    }
+
+    #[test]
+    fn appending_matches_a_full_rebuild_and_keeps_the_selection() {
+        let mut nodes = sample();
+        nodes.push(node("Beta", true, 0));
+        nodes.push(node("alpha.txt", false, 50));
+        nodes.push(node("Ärger.txt", false, 7));
+        let columns = [
+            SortColumn::Name,
+            SortColumn::Kind,
+            SortColumn::Size,
+            SortColumn::Modified,
+        ];
+        for column in columns {
+            for descending in [false, true] {
+                let mut appended = model(&nodes[..3]);
+                let mut rebuilt = model(&nodes);
+                for (model, list) in [(&mut appended, &nodes[..3]), (&mut rebuilt, &nodes[..])] {
+                    if column != SortColumn::Name {
+                        model.toggle_sort(column, list);
+                    }
+                    if descending {
+                        model.toggle_sort(column, list);
+                    }
+                }
+                appended.click(1, false, false);
+                let chosen = appended.node_index(1);
+                appended.append(&nodes[..5]);
+                appended.append(&nodes);
+                rebuilt.rebuild(&nodes);
+                assert_eq!(
+                    names(&appended, &nodes),
+                    names(&rebuilt, &nodes),
+                    "{column:?} {descending}"
+                );
+                assert_eq!(appended.selected_nodes(), [chosen]);
+                assert_eq!(appended.node_index(appended.cursor_row()), chosen);
+            }
+        }
+    }
+
+    #[test]
+    fn appending_in_batches_is_fast() {
+        let nodes: Vec<BackupNode> = (0..50_000)
+            .map(|i| node(&format!("Datei {i}"), i % 25 == 0, i))
+            .collect();
+        let started = std::time::Instant::now();
+        let mut model = TableModel::default();
+        for end in (256..=nodes.len()).step_by(256).chain([nodes.len()]) {
+            model.append(&nodes[..end]);
+        }
+        println!(
+            "METRIK Tabellenmodell 50k angehängt: {} ms",
+            started.elapsed().as_millis()
+        );
+        assert_eq!(model.len(), 50_000);
+        assert_eq!(names(&model, &nodes), names(&self::model(&nodes), &nodes));
     }
 }

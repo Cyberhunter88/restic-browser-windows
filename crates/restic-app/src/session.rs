@@ -253,6 +253,10 @@ impl SessionView<'_> {
     pub fn nodes(&self) -> &[BackupNode] {
         self.0.nodes.as_slice()
     }
+    /// Ändert sich, sobald die Knotenliste ersetzt statt nur erweitert wurde.
+    pub fn nodes_generation(&self) -> u64 {
+        self.0.nodes.generation()
+    }
     pub fn available_hosts(&self) -> &[String] {
         &self.0.hosts
     }
