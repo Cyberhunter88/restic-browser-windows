@@ -2377,9 +2377,9 @@ dependencies = [
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "piper"
@@ -2597,7 +2597,7 @@ checksum = "19b30a45b0cd0bcca8037f3d0dc3421eaf95327a17cad11964fb8179b4fc4832"
 
 [[package]]
 name = "restic-app"
-version = "4.2.0"
+version = "4.2.1"
 dependencies = [
  "chrono",
  "restic-core",
@@ -2610,7 +2610,7 @@ dependencies = [
 
 [[package]]
 name = "restic-core"
-version = "4.2.0"
+version = "4.2.1"
 dependencies = [
  "chrono",
  "serde",
@@ -2625,7 +2625,7 @@ dependencies = [
 
 [[package]]
 name = "restic-testkit"
-version = "4.2.0"
+version = "4.2.1"
 dependencies = [
  "restic-core",
  "serde",
@@ -2637,7 +2637,7 @@ dependencies = [
 
 [[package]]
 name = "restic-ui"
-version = "4.2.0"
+version = "4.2.1"
 dependencies = [
  "chrono",
  "eframe",

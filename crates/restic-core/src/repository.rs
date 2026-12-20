@@ -154,11 +154,8 @@ impl ResticRepositoryService {
         ensure_success(&result)?;
         batches.lock().await.flush().await?;
         let mut nodes = nodes.into_inner().expect("Sperre");
-        nodes.sort_by(|a, b| {
-            b.is_directory()
-                .cmp(&a.is_directory())
-                .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
-        });
+        // Den kleingeschriebenen Namen nur einmal je Eintrag statt in jedem Vergleich erzeugen.
+        nodes.sort_by_cached_key(|node| (std::cmp::Reverse(node.is_directory()), node.name.to_lowercase()));
         Ok(nodes)
     }
 
@@ -178,7 +175,7 @@ impl ResticRepositoryService {
         Fut: Future<Output = Result<(), ResticError>>,
     {
         let cmd = self.command(profile, credentials, |repo| {
-            command::with_repository(repo, &["find", "--json", "--snapshot", snapshot_id, pattern])
+            command::find(repo, Some(snapshot_id), pattern)
         })?;
         let batches = Mutex::new(ResultBatch::new(on_batch, stop));
         let batches_ref = &batches;
@@ -248,9 +245,7 @@ impl ResticRepositoryService {
         pattern: &str,
         stop: &CancellationToken,
     ) -> Result<Option<LatestFileMatch>, ResticError> {
-        let cmd = self.command(profile, credentials, |repo| {
-            command::with_repository(repo, &["find", "--json", pattern])
-        })?;
+        let cmd = self.command(profile, credentials, |repo| command::find(repo, None, pattern))?;
         let newest = StdMutex::new(None);
         let newest_ref = &newest;
         let result = self
@@ -298,9 +293,7 @@ impl ResticRepositoryService {
         };
         let index: HashMap<&str, &SnapshotInfo> = snapshots.iter().map(|s| (s.id.as_str(), s)).collect();
         let index_ref = &index;
-        let cmd = self.command(profile, credentials, |repo| {
-            command::with_repository(repo, &["find", "--json", exact_path])
-        })?;
+        let cmd = self.command(profile, credentials, |repo| command::find(repo, None, exact_path))?;
         let versions = StdMutex::new(Vec::<FileVersion>::new());
         let versions_ref = &versions;
         let wanted_host = hostname.filter(|h| !h.trim().is_empty()).map(str::to_lowercase);
@@ -852,6 +845,22 @@ mod tests {
         assert_eq!(environment["RESTIC_PASSWORD"], "pw");
         assert_eq!(environment["TOKEN"], "t");
         assert!(!credentials.environment().contains_key("RESTIC_PASSWORD"));
+    }
+
+    #[test]
+    fn command_debug_output_shows_variable_names_but_never_values() {
+        let credentials = SessionCredentials::new(
+            "geheim-pw",
+            HashMap::from([("AWS_SECRET_ACCESS_KEY".to_string(), "wert-xyz".to_string())]),
+        );
+        let command = ResticCommand::new("restic", vec!["snapshots".into()])
+            .with_environment(build_environment(&credentials));
+        let text = format!("{command:?}");
+        assert!(text.contains("RESTIC_PASSWORD") && text.contains("AWS_SECRET_ACCESS_KEY"));
+        assert!(
+            !text.contains("geheim-pw") && !text.contains("wert-xyz"),
+            "{text}"
+        );
     }
 
     #[test]

@@ -139,7 +139,29 @@ impl Prepared {
     }
 
     fn matches(&self, snapshot: &SnapshotInfo) -> bool {
-        let text_matches = self.text.as_ref().is_none_or(|text| {
+        // Günstige Prüfungen zuerst; der zusammengesetzte Suchtext entsteht nur noch für Kandidaten.
+        // Ein Snapshot ohne Zeitangabe passt zu keinem Datumsbereich.
+        let date = snapshot.time.map(|time| time.date_naive());
+        if !self.from.is_none_or(|from| date.is_some_and(|d| d >= from))
+            || !self.to.is_none_or(|to| date.is_some_and(|d| d <= to))
+        {
+            return false;
+        }
+        if !self
+            .host
+            .as_ref()
+            .is_none_or(|host| snapshot.hostname.to_lowercase() == *host)
+        {
+            return false;
+        }
+        if !self
+            .tag
+            .as_ref()
+            .is_none_or(|tag| snapshot.tags.iter().any(|t| t.to_lowercase() == *tag))
+        {
+            return false;
+        }
+        self.text.as_ref().is_none_or(|text| {
             let haystack = [
                 snapshot.hostname.as_str(),
                 &snapshot.path_text(),
@@ -149,20 +171,7 @@ impl Prepared {
             .join("\n")
             .to_lowercase();
             haystack.contains(text.as_str())
-        });
-        let host_matches = self
-            .host
-            .as_ref()
-            .is_none_or(|host| snapshot.hostname.to_lowercase() == *host);
-        let tag_matches = self
-            .tag
-            .as_ref()
-            .is_none_or(|tag| snapshot.tags.iter().any(|t| t.to_lowercase() == *tag));
-        // Ein Snapshot ohne Zeitangabe passt zu keinem Datumsbereich.
-        let date = snapshot.time.map(|time| time.date_naive());
-        let from_matches = self.from.is_none_or(|from| date.is_some_and(|d| d >= from));
-        let to_matches = self.to.is_none_or(|to| date.is_some_and(|d| d <= to));
-        text_matches && host_matches && tag_matches && from_matches && to_matches
+        })
     }
 }
 
